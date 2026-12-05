@@ -10,6 +10,8 @@
 #      NODE_UUID、NODE_WS_PATH、NODE_XHTTP_PATH —— 就是建实例时填进
 #      控制台环境变量的那三个值。值只存在 Secrets 里，日志里会被打码，
 #      绝不要贴到聊天、Issue 或代码里。
+#   3. mode=us（美国中继实例）另需五个 Secrets：
+#      NODE_UUID_US、NODE_WS_PATH_US、UR_HOST、UR_PORT、UR_TOKEN。
 #
 # 注意：这个 workflow 只打印域名，不打印节点链接。因为仓库是公开的，
 # Actions 日志谁都能看，链接里带着 UUID，打印出来就等于把节点公开了。
@@ -39,6 +41,10 @@ on:
         description: "镜像标签"
         required: true
         default: "latest"
+      mode:
+        description: "sg=新加坡直出（默认，原样）；us=美国中继（出站走 URnetwork 家宽）"
+        required: true
+        default: "sg"
 
 permissions:
   contents: read
@@ -50,6 +56,11 @@ jobs:
       NODE_UUID: ${{ secrets.NODE_UUID }}
       NODE_WS_PATH: ${{ secrets.NODE_WS_PATH }}
       NODE_XHTTP_PATH: ${{ secrets.NODE_XHTTP_PATH }}
+      NODE_UUID_US: ${{ secrets.NODE_UUID_US }}
+      NODE_WS_PATH_US: ${{ secrets.NODE_WS_PATH_US }}
+      UR_HOST: ${{ secrets.UR_HOST }}
+      UR_PORT: ${{ secrets.UR_PORT }}
+      UR_TOKEN: ${{ secrets.UR_TOKEN }}
     steps:
       - name: Install Unikraft CLI
         run: curl --proto '=https' --tlsv1.2 -fsSL https://unikraft.com/cli/install.sh | sh
@@ -86,20 +97,49 @@ jobs:
           echo "repo=$REPO" >> "$GITHUB_OUTPUT"
           echo "镜像：$ORG/$REPO:${{ inputs.tag }}"
 
-      # 先检查三个 NODE_* 秘密都填了：空着跑，建出来的实例会因为 UUID 为空
+      # 先检查需要的秘密都填了：空着跑，建出来的实例会因为 UUID 为空
       # 启动即退、一直 stopped，workflow 还显示绿勾，最容易误导人。
       - name: Check node secrets
         run: |
           missing=""
-          for v in NODE_UUID NODE_WS_PATH NODE_XHTTP_PATH; do
-            if [ -z "${!v}" ]; then missing="$missing $v"; fi
+          if [ "${{ inputs.mode }}" = "us" ]; then
+            for v in NODE_UUID_US NODE_WS_PATH_US UR_HOST UR_PORT UR_TOKEN; do
+              if [ -z "${!v}" ]; then missing="$missing $v"; fi
           done
+          else
+            for v in NODE_UUID NODE_WS_PATH NODE_XHTTP_PATH; do
+              if [ -z "${!v}" ]; then missing="$missing $v"; fi
+            done
+          fi
           if [ -n "$missing" ]; then
             echo "::error::以下秘密还没加，请去仓库 Settings → Secrets → Actions 里添加：$missing"
             exit 1
           fi
 
+      - name: Create instance (us relay)
+        if: inputs.mode == 'us'
+        run: |
+          set -o pipefail
+          unikraft run --metro ${{ inputs.metro }} \
+            --image ${{ steps.login.outputs.org }}/${{ steps.login.outputs.repo }}:${{ inputs.tag }} \
+            -n ${{ inputs.name }} \
+            -m 256MiB --vcpus 1 \
+            -p 443:8080/http+tls \
+            --scale-to-zero policy=off \
+            --restart always \
+            --autostart \
+            -e MODE="us" \
+            -e UUID_US="$NODE_UUID_US" \
+            -e WS_PATH_US="$NODE_WS_PATH_US" \
+            -e UR_HOST="$UR_HOST" \
+            -e UR_PORT="$UR_PORT" \
+            -e UR_TOKEN="$UR_TOKEN" \
+            | tee /tmp/run.log
+          echo "=== 实例域名 ==="
+          grep -o '[a-z0-9-]*\.${{ inputs.metro }}\.unikraft\.app' /tmp/run.log | sort -u || echo "（没从日志里抓到域名，往上翻 run 的完整输出，找 unikraft.app 结尾的地址）"
+
       - name: Create instance
+        if: inputs.mode != 'us'
         run: |
           set -o pipefail
           unikraft run --metro ${{ inputs.metro }} \
