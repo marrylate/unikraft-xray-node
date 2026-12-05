@@ -105,7 +105,7 @@ jobs:
           if [ "${{ inputs.mode }}" = "us" ]; then
             for v in NODE_UUID_US NODE_WS_PATH_US UR_HOST UR_PORT UR_TOKEN; do
               if [ -z "${!v}" ]; then missing="$missing $v"; fi
-          done
+            done
           else
             for v in NODE_UUID NODE_WS_PATH NODE_XHTTP_PATH; do
               if [ -z "${!v}" ]; then missing="$missing $v"; fi
@@ -115,6 +115,12 @@ jobs:
             echo "::error::以下秘密还没加，请去仓库 Settings → Secrets → Actions 里添加：$missing"
             exit 1
           fi
+
+      - name: Delete existing instance (us relay redeploy)
+        if: inputs.mode == 'us'
+        run: |
+          unikraft instances delete ${{ inputs.name }} --force || yes | unikraft instances delete ${{ inputs.name }} || true
+          sleep 10
 
       - name: Create instance (us relay)
         if: inputs.mode == 'us'
