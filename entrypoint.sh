@@ -7,13 +7,79 @@
 #   8443:8081/tls      -> XHTTP 入站（TCP 模式，TLS 终结后转发明文 HTTP；8443 只能用 tls，不能加 http）
 # XHTTP 服务端 mode 用 auto（接受 packet-up / stream-up / stream-one），
 # 客户端链接统一用 packet-up：对 CDN / 反向代理兼容性最高，CF 前置也走这条。
+#
+# MODE=us 时改为美国中继模式（单独一个实例跑，不影响新加坡实例）：
+#   8080 = VLESS+WS 入站（UUID_US / WS_PATH_US），出站走 URnetwork 家宽 HTTP 代理
+#   （UR_HOST / UR_PORT / UR_TOKEN，token 作用户名、密码固定 abc，边缘只认用户名）。
 set -eu
+
+MODE="${MODE:-sg}"
+
+mkdir -p /etc/xray
+
+if [ "$MODE" = "us" ]; then
+  UUID_US="${UUID_US:?MODE=us 必须设置 UUID_US 环境变量}"
+  WS_PATH_US="${WS_PATH_US:-/ws-us}"
+  UR_HOST="${UR_HOST:?MODE=us 必须设置 UR_HOST 环境变量}"
+  UR_PORT="${UR_PORT:?MODE=us 必须设置 UR_PORT 环境变量}"
+  UR_TOKEN="${UR_TOKEN:?MODE=us 必须设置 UR_TOKEN 环境变量}"
+
+  cat > /etc/xray/config.json <<EOF
+{
+  "log": { "loglevel": "warning" },
+  "inbounds": [
+    {
+      "tag": "us-in",
+      "port": 8080,
+      "listen": "0.0.0.0",
+      "protocol": "vless",
+      "settings": {
+        "clients": [ { "id": "${UUID_US}" } ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "ws",
+        "wsSettings": { "path": "${WS_PATH_US}" }
+      },
+      "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "ur",
+      "protocol": "http",
+      "settings": {
+        "servers": [
+          { "address": "${UR_HOST}", "port": ${UR_PORT},
+            "users": [ { "user": "${UR_TOKEN}", "pass": "abc" } ] }
+        ]
+      }
+    },
+    { "protocol": "freedom", "settings": {} }
+  ],
+  "routing": {
+    "rules": [
+      { "type": "field", "inboundTag": ["us-in"], "outboundTag": "ur" }
+    ]
+  }
+}
+EOF
+
+  echo "[entrypoint] MODE=us xray listening on 8080 (ws ${WS_PATH_US}) -> UR ${UR_HOST}:${UR_PORT}"
+  if [ -n "${DOMAIN:-}" ]; then
+    _ws_us_noslash="${WS_PATH_US#/}"
+    echo "[entrypoint] 节点链接（直接复制到 v2rayN / v2rayNG 导入）："
+    echo "[entrypoint] vless://${UUID_US}@${DOMAIN}:443?encryption=none&security=tls&sni=${DOMAIN}&fp=chrome&type=ws&host=${DOMAIN}&path=%2F${_ws_us_noslash}#UR-US-ATT-Unikraft"
+  else
+    echo "[entrypoint] 提示：加环境变量 DOMAIN=<你的域名> 再重启，日志里会直接打印节点链接（可复制导入）"
+  fi
+  exec /usr/local/bin/xray run -c /etc/xray/config.json
+fi
 
 UUID="${UUID:?必须设置 UUID 环境变量}"
 WS_PATH="${WS_PATH:-/ws}"
 XHTTP_PATH="${XHTTP_PATH:-/xhttp}"
 
-mkdir -p /etc/xray
 cat > /etc/xray/config.json <<EOF
 {
   "log": { "loglevel": "warning" },
